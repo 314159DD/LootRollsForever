@@ -164,6 +164,9 @@ local function toggleSlider()
     box:SetSize(250, 44)
     box:SetFrameStrata("DIALOG")
     box:EnableMouse(true)
+    box:SetScript("OnMouseUp", function(self, button)
+      if button == "RightButton" then self:Hide() end
+    end)
     local fill = box:CreateTexture(nil, "BACKGROUND")
     fill:SetAllPoints(box)
     fill:SetColorTexture(0, 0, 0, 0.7)
@@ -212,7 +215,7 @@ local function toggleSlider()
     box:Hide()
   end
   local box = slider.box
-  if box:IsShown() then
+  if box:IsShown() or not moving then
     box:Hide()
     return
   end
@@ -243,7 +246,7 @@ local function ensureRoot()
     savePosition()
   end)
   root:SetScript("OnMouseUp", function(_, button)
-    if button == "RightButton" then toggleSlider() end
+    if button == "RightButton" and moving then toggleSlider() end
   end)
   hint = text(root, 10)
   hint:SetPoint("TOPLEFT", root, "BOTTOMLEFT", 0, -8)
@@ -325,7 +328,7 @@ local function acquire()
     f.rest:SetTextColor(0.8, 0.8, 0.8)
     f.fall = {}
     f.list = CreateFrame("Frame", nil, f.result)
-    f.list:SetPoint("TOPLEFT", 0, -18)
+    f.list:SetPoint("TOPLEFT", 0, 2)
     f.list:SetScript("OnEnter", function(self)
       local entry = self.entry
       if not entry or entry.gone then return end
@@ -333,17 +336,24 @@ local function acquire()
       entry.frame:SetAlpha(1)
       GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
       GameTooltip:SetText(entry.key)
+      local shown = {}
       local function line(name, r, g, b)
+        shown[name] = true
         local state = entry.state[name]
-        GameTooltip:AddDoubleLine(("|T%s:14|t %s"):format(ICONS[state.choice or "greed"], colored(entry, name)), state.roll or "", 1, 1, 1, r, g, b)
+        local icon = state.choice and ("|T%s:14|t "):format(ICONS[state.choice]) or ""
+        local right = state.roll or (state.choice and WORDS[state.choice]) or "no choice"
+        GameTooltip:AddDoubleLine(icon .. colored(entry, name), right, 1, 1, 1, r, g, b)
       end
       if entry.winner then line(entry.winner, GOLD[1], GOLD[2], GOLD[3]) end
-      for _, name in ipairs(entry.ranked) do line(name, 1, 1, 1) end
-      local passed = 0
-      for _, name in ipairs(entry.players) do
-        if entry.state[name].choice == "pass" then passed = passed + 1 end
+      for _, name in ipairs(entry.ranked or {}) do line(name, 1, 1, 1) end
+      for _, kind in ipairs({ "need", "greed", "disenchant", "pass" }) do
+        for _, name in ipairs(entry.players) do
+          if not shown[name] and entry.state[name].choice == kind then line(name, 0.75, 0.75, 0.75) end
+        end
       end
-      if passed > 0 then GameTooltip:AddLine(passed .. " passed", 0.6, 0.6, 0.6) end
+      for _, name in ipairs(entry.players) do
+        if not shown[name] then line(name, 0.5, 0.5, 0.5) end
+      end
       GameTooltip:Show()
     end)
     f.list:SetScript("OnLeave", function(self)
@@ -550,7 +560,20 @@ local function start(name, link, quality, texture, seconds, players, class)
   return entry
 end
 
+local function resolve(entry, name)
+  if entry.state[name] then return name end
+  local lower = name:lower()
+  for _, known in ipairs(entry.players) do
+    if known:lower() == lower then return known end
+  end
+  for _, known in ipairs(entry.players) do
+    if lower:find(known:lower(), 1, true) then return known end
+  end
+  return name
+end
+
 local function player(entry, name, class)
+  name = resolve(entry, name)
   if not entry.state[name] then
     entry.state[name] = {}
     entry.players[#entry.players + 1] = name
@@ -563,6 +586,7 @@ end
 
 local function choose(entry, name, choice, class)
   if entry.gone then return end
+  name = resolve(entry, name)
   local state = player(entry, name, class)
   if state.choice == choice then return end
   state.choice = choice
@@ -629,7 +653,7 @@ local function finish(entry, winner, roll, choice)
     entry.height = 46 + rows * FALL_STEP
     entry.winner, entry.ranked = winner, others
     f.list.entry = entry
-    f.list:SetSize(220, rows * FALL_STEP + 4)
+    f.list:SetSize(260, rows * FALL_STEP + 24)
     f.list:Show()
     hover(f)
   else
@@ -640,8 +664,21 @@ local function finish(entry, winner, roll, choice)
       if other.choice and other.choice ~= choice then part = part .. " " .. WORDS[other.choice]:lower() end
       parts[#parts + 1] = part
     end
+    for _, kind in ipairs({ "need", "greed", "disenchant", "pass" }) do
+      for _, name in ipairs(entry.players) do
+        local other = entry.state[name]
+        if #parts < 4 and name ~= winner and not other.roll and other.choice == kind then
+          parts[#parts + 1] = colored(entry, name) .. " |cff999999" .. WORDS[kind]:lower() .. "|r"
+        end
+      end
+    end
     f.rest:SetText(table.concat(parts, "   "))
     entry.height = HEIGHT_RESULT
+    entry.winner, entry.ranked = winner, others
+    f.list.entry = entry
+    f.list:SetSize(260, 36)
+    f.list:Show()
+    hover(f)
   end
   restack()
   fade(entry.id .. "choosing", f.choosing, 0, 0.3)
@@ -668,7 +705,17 @@ function dismiss(entry)
   fade(entry.id .. "out", entry.frame, 0, 0.25, 0, function() release(entry) end)
 end
 
+local function bare(message)
+  return (message:gsub("^|H[^|]*|h%[.-%]|h:%s*", ""))
+end
+
+local function clean(name)
+  name = name:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|H[^|]*|h(.-)|h", "%1"):gsub("[%[%]]", "")
+  return strtrim(name):match("^[^%s%-]+")
+end
+
 local function compile(format)
+  format = bare(format)
   local order, n = {}, 0
   local pattern = format:gsub("%%(%d*)%$?([sd])", function(position, kind)
     n = n + 1
@@ -717,6 +764,7 @@ local function read(message)
       end
     end
   end
+  message = bare(message)
   for _, entry in ipairs(patterns) do
     local captures = { message:match(entry.pattern) }
     if captures[1] then
@@ -724,7 +772,7 @@ local function read(message)
       for i, value in ipairs(captures) do args[entry.order[i]] = value end
       local spec = entry.spec
       local name = spec.self and UnitName("player") or (spec.name and args[spec.name])
-      return spec[2], name and name:match("^[^-]+"), args[spec.item], spec.roll and tonumber(args[spec.roll]), spec.choice
+      return spec[2], name and clean(name), args[spec.item], spec.roll and tonumber(args[spec.roll]), spec.choice
     end
   end
 end
@@ -742,8 +790,9 @@ local function find(item, name)
   if ignored[key] and GetTime() < ignored[key] then return end
   local _, link, quality, _, _, _, _, _, _, texture = GetItemInfo(item)
   if not quality then
-    local color = item:match("|c%x%x(%x%x%x%x%x%x)")
-    quality = color and QUALITY_BY_COLOR[color:lower()]
+    quality = tonumber(item:match("|cnIQ(%d+):"))
+    local color = not quality and item:match("|c%x%x(%x%x%x%x%x%x)")
+    if color then quality = QUALITY_BY_COLOR[color:lower()] end
   end
   if not quality or quality < MIN_QUALITY then return end
   return start(key, link or item, quality, texture)
@@ -777,7 +826,7 @@ local function onHistory(encounterID, lootListID)
   local winner
   for _, rolled in ipairs(info.rollInfos or {}) do
     if type(rolled.playerName) == "string" and not secret(rolled.playerName) then
-      local name = rolled.playerName:match("^[^-]+")
+      local name = clean(rolled.playerName)
       local choice = HISTORY_STATE[rolled.state]
       local state = player(entry, name, rolled.playerClass)
       if type(rolled.roll) == "number" then state.roll = rolled.roll end
