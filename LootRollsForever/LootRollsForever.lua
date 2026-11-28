@@ -1,7 +1,7 @@
 local ADDON = ...
 
-local DEFAULTS = { point = "LEFT", relative = "LEFT", x = 60, y = 120, scale = 1 }
-local MIN_QUALITY = 3
+local DEFAULTS = { point = "LEFT", relative = "LEFT", x = 60, y = 120, scale = 1, quality = 3, bg = 0, fade = 0.6 }
+local WHITE = "Interface\\Buttons\\WHITE8x8"
 local HOLD = 4
 local NAMES_LIMIT = 5
 local GAP = 12
@@ -17,15 +17,16 @@ local ICONS = {
   disenchant = "Interface\\Buttons\\UI-GroupLoot-DE-Up",
 }
 local WORDS = { need = NEED or "Need", greed = GREED or "Greed", pass = PASS or "Pass", disenchant = ROLL_DISENCHANT or "Disenchant" }
-local QUALITY_BY_COLOR = { ["0070dd"] = 3, ["a335ee"] = 4, ["ff8000"] = 5 }
+local QUALITY_BY_COLOR = { ["1eff00"] = 2, ["0070dd"] = 3, ["a335ee"] = 4, ["ff8000"] = 5 }
 local HISTORY_STATE = { [0] = "need", [1] = "need", [2] = "greed", [3] = "greed", [5] = "pass" }
 
 local db = DEFAULTS
-local root, hint, lock, slider
-local setMoving
+local root, grip, panel
+local setMoving, showPanel, reset
 local moving = false
+local previewKind = "party"
 
-local dismiss, release, colored
+local dismiss, release, colored, preview
 
 local function hover(f)
   f.hit:EnableMouse(not moving)
@@ -154,82 +155,6 @@ local function setScale(scale)
   savePosition()
 end
 
-local function showSize(value)
-  slider.label:SetText(("Size %.2f"):format(value))
-end
-
-local function toggleSlider()
-  if not slider then
-    local box = CreateFrame("Frame", nil, UIParent)
-    box:SetSize(250, 44)
-    box:SetFrameStrata("DIALOG")
-    box:EnableMouse(true)
-    box:SetScript("OnMouseUp", function(self, button)
-      if button == "RightButton" then self:Hide() end
-    end)
-    local fill = box:CreateTexture(nil, "BACKGROUND")
-    fill:SetAllPoints(box)
-    fill:SetColorTexture(0, 0, 0, 0.7)
-    slider = CreateFrame("Slider", nil, box)
-    slider.box = box
-    slider:SetSize(150, 16)
-    slider:SetPoint("BOTTOMLEFT", 34, 8)
-    slider:SetOrientation("HORIZONTAL")
-    slider:SetMinMaxValues(0.5, 2.5)
-    slider:SetValueStep(0.05)
-    if slider.SetObeyStepOnDrag then slider:SetObeyStepOnDrag(true) end
-    slider:EnableMouse(true)
-    local rail = slider:CreateTexture(nil, "BACKGROUND")
-    rail:SetPoint("LEFT", 0, 0)
-    rail:SetPoint("RIGHT", 0, 0)
-    rail:SetHeight(2)
-    rail:SetColorTexture(1, 1, 1, 0.45)
-    local thumb = slider:CreateTexture(nil, "ARTWORK")
-    thumb:SetSize(8, 16)
-    thumb:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 1)
-    slider:SetThumbTexture(thumb)
-    slider.label = text(box, 11)
-    slider.label:SetPoint("TOPLEFT", 10, -7)
-    local function snap(value)
-      return math.max(0.5, math.min(2.5, math.floor(value * 20 + 0.5) / 20))
-    end
-    slider:SetScript("OnValueChanged", function(_, value) showSize(snap(value)) end)
-    slider:SetScript("OnMouseUp", function(self) setScale(snap(self:GetValue())) end)
-    local function nudge(label, x, amount)
-      local button = CreateFrame("Button", nil, box)
-      button:SetSize(20, 20)
-      button:SetPoint("BOTTOMLEFT", x, 6)
-      local caption = text(button, 15)
-      caption:SetPoint("CENTER", 0, 0)
-      caption:SetText(label)
-      caption:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
-      button:SetScript("OnClick", function()
-        local value = snap(db.scale + amount)
-        setScale(value)
-        slider:SetValue(value)
-        showSize(value)
-      end)
-    end
-    nudge("-", 8, -0.05)
-    nudge("+", 192, 0.05)
-    box:Hide()
-  end
-  local box = slider.box
-  if box:IsShown() or not moving then
-    box:Hide()
-    return
-  end
-  local ratio = root:GetEffectiveScale() / UIParent:GetEffectiveScale()
-  local left, right, top = (root:GetLeft() or 0) * ratio, (root:GetRight() or 0) * ratio, (root:GetTop() or 0) * ratio
-  local x = right + 16
-  if x + 250 > UIParent:GetWidth() then x = left - 266 end
-  box:ClearAllPoints()
-  box:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x, top)
-  slider:SetValue(db.scale)
-  showSize(db.scale)
-  box:Show()
-end
-
 local function ensureRoot()
   if root then return end
   root = CreateFrame("Frame", "LootRollsForeverAnchor", UIParent)
@@ -239,32 +164,73 @@ local function ensureRoot()
   root:SetFrameStrata("MEDIUM")
   root:SetMovable(true)
   root:SetClampedToScreen(true)
-  root:RegisterForDrag("LeftButton")
-  root:SetScript("OnDragStart", root.StartMoving)
-  root:SetScript("OnDragStop", function(self)
-    self:StopMovingOrSizing()
+  grip = CreateFrame("Frame", nil, root)
+  grip:SetPoint("TOPLEFT", root, "TOPLEFT", -6, 5)
+  grip:SetSize(332, 58)
+  grip:SetFrameLevel(root:GetFrameLevel() + 50)
+  grip:EnableMouse(false)
+  grip:RegisterForDrag("LeftButton")
+  grip:SetScript("OnDragStart", function() root:StartMoving() end)
+  grip:SetScript("OnDragStop", function()
+    root:StopMovingOrSizing()
     savePosition()
   end)
-  root:SetScript("OnMouseUp", function(_, button)
-    if button == "RightButton" and moving then toggleSlider() end
-  end)
-  hint = text(root, 10)
-  hint:SetPoint("TOPLEFT", root, "BOTTOMLEFT", 0, -8)
-  hint:SetTextColor(0.75, 0.75, 0.75)
-  hint:SetText("Drag to move. Right-click for size.")
-  hint:Hide()
-  lock = CreateFrame("Button", nil, root)
-  lock:SetSize(44, 18)
-  lock:SetPoint("LEFT", hint, "RIGHT", 10, 0)
-  local fill = lock:CreateTexture(nil, "BACKGROUND")
-  fill:SetAllPoints(lock)
-  fill:SetColorTexture(0, 0, 0, 0.7)
-  local caption = text(lock, 11)
-  caption:SetPoint("CENTER", 0, 0)
-  caption:SetText("Done")
-  caption:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
-  lock:SetScript("OnClick", function() setMoving(false) end)
-  lock:Hide()
+end
+
+local function gradient(tex, alpha)
+  if CreateColor and tex.SetGradient then
+    tex:SetGradient("HORIZONTAL", CreateColor(0, 0, 0, alpha), CreateColor(0, 0, 0, 0))
+  elseif tex.SetGradientAlpha then
+    tex:SetGradientAlpha("HORIZONTAL", 0, 0, 0, alpha, 0, 0, 0, 0)
+  end
+end
+
+local function backdrop(entry)
+  local f = entry.frame
+  local alpha = db.bg
+  if alpha <= 0 then
+    f.bgSolid:Hide()
+    f.bgFade:Hide()
+    return
+  end
+  local total = entry.width + 6
+  local fadeWidth = total * db.fade
+  local solidWidth = total - fadeWidth
+  local height = entry.bgHeight
+  f.bgSolid:SetHeight(height)
+  f.bgFade:SetHeight(height)
+  f.bgSolid:SetWidth(math.max(solidWidth, 0.01))
+  f.bgFade:SetWidth(math.max(fadeWidth, 0.01))
+  if solidWidth >= 0.5 then
+    f.bgSolid:SetVertexColor(0, 0, 0, alpha)
+    f.bgSolid:Show()
+  else
+    f.bgSolid:Hide()
+  end
+  if fadeWidth >= 0.5 then
+    gradient(f.bgFade, alpha)
+    f.bgFade:Show()
+  else
+    f.bgFade:Hide()
+  end
+end
+
+local function backdrops()
+  for _, entry in ipairs(entries) do backdrop(entry) end
+end
+
+local function measure(entry)
+  local f = entry.frame
+  local widest = 38 + f.name:GetStringWidth()
+  if entry.done then
+    widest = math.max(widest, 38 + 16 + 4 + f.winner:GetStringWidth() + 6 + 30, 38 + f.rest:GetStringWidth())
+    for _, row in ipairs(f.fall) do
+      if row:IsShown() then widest = math.max(widest, 38 + row:GetStringWidth()) end
+    end
+  else
+    widest = math.max(widest, 38 + (entry.choosingWidth or 0))
+  end
+  entry.width = math.max(320, widest + 16)
 end
 
 local function acquire()
@@ -272,6 +238,12 @@ local function acquire()
   if not f then
     f = CreateFrame("Frame", nil, root)
     f:SetSize(320, HEIGHT_CHOOSING)
+    f.bgSolid = f:CreateTexture(nil, "BACKGROUND", nil, -8)
+    f.bgSolid:SetTexture(WHITE)
+    f.bgSolid:SetPoint("TOPLEFT", f, "TOPLEFT", -6, 5)
+    f.bgFade = f:CreateTexture(nil, "BACKGROUND", nil, -8)
+    f.bgFade:SetTexture(WHITE)
+    f.bgFade:SetPoint("TOPLEFT", f.bgSolid, "TOPRIGHT", 0, 0)
     f.border = f:CreateTexture(nil, "BACKGROUND")
     f.border:SetSize(30, 30)
     f.border:SetPoint("TOPLEFT", 0, 0)
@@ -359,11 +331,13 @@ local function acquire()
     f.list:SetScript("OnLeave", function(self)
       hideTip(self)
       local entry = self.entry
-      if not entry or entry.gone then return end
+      if not entry or entry.gone or entry.hold then return end
       fade(entry.id .. "out", entry.frame, 0, 0.6, 2, function() release(entry) end)
     end)
   end
   f:SetAlpha(0)
+  f.bgSolid:Hide()
+  f.bgFade:Hide()
   f.choosing:SetAlpha(1)
   f.choosing:ClearAllPoints()
   f.choosing:SetPoint("TOPLEFT", f, "TOPLEFT", 38, -18)
@@ -413,6 +387,14 @@ local function restack()
     end
     y = y - (entry.height + GAP)
   end
+  if grip then grip:SetHeight(math.max(58, -y - GAP)) end
+end
+
+local function held()
+  for _, entry in ipairs(entries) do
+    if entry.hold and not entry.gone then return true end
+  end
+  return false
 end
 
 function release(entry)
@@ -432,24 +414,27 @@ function release(entry)
   entry.frame:Hide()
   pool[#pool + 1] = entry.frame
   restack()
-  if moving and entry.preview and #entries == 0 then
+  if moving and entry.hold and not held() then
     C_Timer.After(0.4, function()
-      if moving and #entries == 0 then test() end
+      if moving and not held() then preview() end
     end)
   end
 end
 
 function setMoving(on)
+  if on == moving then return end
   moving = on
-  root:EnableMouse(on)
-  hint:SetShown(on)
-  lock:SetShown(on)
+  grip:EnableMouse(on)
   GameTooltip:Hide()
   for _, entry in ipairs(entries) do hover(entry.frame) end
   if on then
-    if #entries == 0 then test() end
-  elseif slider then
-    slider.box:Hide()
+    showPanel()
+    preview()
+  else
+    for _, entry in ipairs(entries) do
+      if entry.preview then dismiss(entry) end
+    end
+    if panel then panel:Hide() end
   end
 end
 
@@ -488,6 +473,9 @@ local function drawChoosing(entry, changed)
       f.slots[i].icon:Hide()
       f.slots[i].label:Hide()
     end
+    entry.choosingWidth = x - 10
+    measure(entry)
+    backdrop(entry)
     return
   end
   for _, s in ipairs(f.slots) do
@@ -506,6 +494,9 @@ local function drawChoosing(entry, changed)
   end
   if waiting > 0 then parts[#parts + 1] = ("|cff999999%d waiting|r"):format(waiting) end
   f.counts:SetText(table.concat(parts, "   "))
+  entry.choosingWidth = f.counts:GetStringWidth()
+  measure(entry)
+  backdrop(entry)
 end
 
 local function roster()
@@ -526,14 +517,15 @@ local function roster()
   return list, class
 end
 
-local function start(name, link, quality, texture, seconds, players, class)
+local function start(name, link, quality, texture, seconds, players, class, hold)
   ensureRoot()
   serial = serial + 1
   if not players then players, class = roster() end
   local entry = {
     id = "e" .. serial .. ":", key = name, link = link, players = players, class = class, state = {},
-    frame = acquire(), x = -14, height = HEIGHT_CHOOSING,
+    frame = acquire(), x = -14, height = HEIGHT_CHOOSING, bgHeight = HEIGHT_CHOOSING + 10, width = 320, hold = hold,
   }
+  if hold then entry.preview = true end
   for _, player in ipairs(players) do entry.state[player] = {} end
   local color = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality] or { r = 1, g = 1, b = 1 }
   local f = entry.frame
@@ -554,9 +546,11 @@ local function start(name, link, quality, texture, seconds, players, class)
     entry.x = value
     place(entry)
   end)
-  tween(entry.id .. "expire", 0, 1, 0.6, (seconds or 60) + 20, function(value)
-    f:SetAlpha(1 - value)
-  end, function() release(entry) end)
+  if not hold then
+    tween(entry.id .. "expire", 0, 1, 0.6, (seconds or 60) + 20, function(value)
+      f:SetAlpha(1 - value)
+    end, function() release(entry) end)
+  end
   return entry
 end
 
@@ -680,6 +674,11 @@ local function finish(entry, winner, roll, choice)
     f.list:Show()
     hover(f)
   end
+  measure(entry)
+  tween(entry.id .. "bg", entry.bgHeight, entry.height + 10, 0.45, 0, function(value)
+    entry.bgHeight = value
+    backdrop(entry)
+  end)
   restack()
   fade(entry.id .. "choosing", f.choosing, 0, 0.3)
   tween(entry.id .. "result", 0, 1, 0.5, 0.25, function(value)
@@ -692,7 +691,9 @@ local function finish(entry, winner, roll, choice)
     end)
   end
   fade(entry.id .. "rest", f.rest, 1, 0.5, 1)
-  fade(entry.id .. "out", f, 0, 0.6, HOLD + 1.2 + rows * 0.07, function() release(entry) end)
+  if not entry.hold then
+    fade(entry.id .. "out", f, 0, 0.6, HOLD + 1.2 + rows * 0.07, function() release(entry) end)
+  end
 end
 
 local ignored = {}
@@ -794,7 +795,7 @@ local function find(item, name)
     local color = not quality and item:match("|c%x%x(%x%x%x%x%x%x)")
     if color then quality = QUALITY_BY_COLOR[color:lower()] end
   end
-  if not quality or quality < MIN_QUALITY then return end
+  if not quality or quality < db.quality then return end
   return start(key, link or item, quality, texture)
 end
 
@@ -844,7 +845,7 @@ end
 local function onRoll(rollID, rollTime)
   if not GetLootRollItemInfo then return end
   local texture, name, _, quality = GetLootRollItemInfo(rollID)
-  if not name or secret(name) or not quality or quality < MIN_QUALITY then return end
+  if not name or secret(name) or not quality or quality < db.quality then return end
   ignored[name] = nil
   start(name, GetLootRollItemLink and GetLootRollItemLink(rollID), quality, texture, (rollTime or 60000) / 1000)
 end
@@ -857,32 +858,46 @@ local TESTS = {
     { { "Mirelle", "MAGE", "need", 93 }, { "Brakk", "WARRIOR", "greed", 60 }, { "Sunna", "PRIEST", "need", 95 },
       { "Tekkon", "ROGUE", "need", 41 }, { "Odrik", "HUNTER", "pass" } }, "Sunna" },
 }
+local GREEN = {
+  "Tunnelrunner Bracers", 2, "Interface\\Icons\\INV_Bracer_07",
+  { { "Brakk", "WARRIOR", "need" }, { "Tekkon", "ROGUE", "greed" }, { "Sunna", "PRIEST", "greed" },
+    { "Mirelle", "MAGE", "pass" }, { "Odrik", "HUNTER" } },
+}
 local testIndex = 0
 
-function test()
-  testIndex = testIndex % #TESTS + 1
-  local name, quality, texture, rolls, winner = unpack(TESTS[testIndex])
+local function sample(spec, chosen, done, hold)
+  local name, quality, texture, rolls, winner = unpack(spec)
   local players, class = {}, {}
   for i, roll in ipairs(rolls) do
     players[i] = roll[1]
     class[roll[1]] = roll[2]
   end
-  local entry = start(name, nil, quality, texture, 60, players, class)
+  local entry = start(name, nil, quality, texture, 60, players, class, hold)
   entry.preview = true
-  for i, roll in ipairs(rolls) do
-    C_Timer.After(0.7 + (i - 1) * 0.6, function() choose(entry, roll[1], roll[3]) end)
+  for i = 1, chosen do
+    C_Timer.After(0.7 + (i - 1) * 0.6, function() choose(entry, rolls[i][1], rolls[i][3]) end)
   end
-  C_Timer.After(0.7 + #rolls * 0.6 + 0.5, function()
-    for _, roll in ipairs(rolls) do
-      if roll[4] then entry.state[roll[1]].roll = roll[4] end
-    end
-    finish(entry, winner)
-  end)
+  if done then
+    C_Timer.After(0.7 + #rolls * 0.6 + 0.5, function()
+      if entry.gone then return end
+      for _, roll in ipairs(rolls) do
+        if roll[4] then entry.state[roll[1]].roll = roll[4] end
+      end
+      finish(entry, winner)
+    end)
+  end
+  return entry
+end
+
+function test()
+  testIndex = testIndex % #TESTS + 1
+  local spec = TESTS[testIndex]
+  sample(spec, #spec[4], true, false)
 end
 
 local RAID_CLASSES = { "WARRIOR", "ROGUE", "MAGE", "PRIEST", "HUNTER", "WARLOCK", "DRUID", "SHAMAN", "PALADIN" }
 
-local function raidTest()
+local function raid(spec, chosen, done, hold)
   local size, index = 25, 1
   local players, class, picks = {}, {}, {}
   for i = 1, size do
@@ -891,20 +906,263 @@ local function raidTest()
     local kind = (i + index) % 4 == 0 and "need" or ((i + index) % 3 == 0 and "pass" or "greed")
     picks[i] = { kind, math.random(100) }
   end
-  local entry = start("Runed Core of the Sentinel", nil, 4, "Interface\\Icons\\INV_Misc_Gem_Pearl_04", 60, players, class)
+  local entry = start(spec[1], nil, spec[2], spec[3], 60, players, class, hold)
   entry.preview = true
-  for i, pick in ipairs(picks) do
-    C_Timer.After(0.5 + i * 3.5 / size, function() choose(entry, players[i], pick[1]) end)
+  for i = 1, chosen do
+    C_Timer.After(0.5 + i * 3.5 / size, function() choose(entry, players[i], picks[i][1]) end)
   end
-  C_Timer.After(0.5 + 3.5 + 0.8, function()
-    if entry.gone then return end
-    local winner, best = nil, 0
-    for i, pick in ipairs(picks) do
-      if pick[1] ~= "pass" then entry.state[players[i]].roll = pick[2] end
-      if pick[1] == "need" and pick[2] > best then winner, best = players[i], pick[2] end
+  if done then
+    C_Timer.After(0.5 + 3.5 + 0.8, function()
+      if entry.gone then return end
+      local winner, best = nil, 0
+      for i, pick in ipairs(picks) do
+        if pick[1] ~= "pass" then entry.state[players[i]].roll = pick[2] end
+        if pick[1] == "need" and pick[2] > best then winner, best = players[i], pick[2] end
+      end
+      finish(entry, winner)
+    end)
+  end
+  return entry
+end
+
+local function raidTest()
+  raid(TESTS[2], 25, true, false)
+end
+
+function preview()
+  local copy = {}
+  for i, entry in ipairs(entries) do copy[i] = entry end
+  for _, entry in ipairs(copy) do
+    if entry.preview and not entry.gone then release(entry) end
+  end
+  if previewKind == "raid" then
+    raid(TESTS[1], 18, false, true)
+    raid(TESTS[2], 25, true, true)
+  else
+    if db.quality <= 2 then sample(GREEN, 4, false, true) end
+    sample(TESTS[1], 3, false, true)
+    sample(TESTS[2], 5, true, true)
+  end
+end
+
+local PANEL_W = 270
+local LABEL = { 0.85, 0.85, 0.85 }
+
+local function button(parent, label, width, height, size, onClick)
+  local b = CreateFrame("Button", nil, parent)
+  b:SetSize(width, height)
+  b.fill = b:CreateTexture(nil, "BACKGROUND")
+  b.fill:SetAllPoints(b)
+  b.caption = text(b, size)
+  b.caption:SetPoint("CENTER", 0, 0)
+  b.caption:SetText(label)
+  function b.paint()
+    b.fill:SetColorTexture(1, 1, 1, b.over and 0.16 or 0.08)
+    if b.over then
+      b.caption:SetTextColor(1, 1, 1)
+    elseif b.grey then
+      b.caption:SetTextColor(0.6, 0.6, 0.6)
+    else
+      b.caption:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
     end
-    finish(entry, winner)
+  end
+  b:SetScript("OnEnter", function()
+    b.over = true
+    b.paint()
   end)
+  b:SetScript("OnLeave", function()
+    b.over = false
+    b.paint()
+  end)
+  b:SetScript("OnClick", onClick)
+  b.paint()
+  return b
+end
+
+local function sliderRow(parent, y, label, low, high, step, format, onChange, onRelease)
+  local s = CreateFrame("Slider", nil, parent)
+  s:SetSize(202, 16)
+  s:SetPoint("TOPLEFT", 34, y - 16)
+  s:SetOrientation("HORIZONTAL")
+  s:SetMinMaxValues(low, high)
+  s:SetValueStep(step)
+  if s.SetObeyStepOnDrag then s:SetObeyStepOnDrag(true) end
+  s:EnableMouse(true)
+  local rail = s:CreateTexture(nil, "BACKGROUND")
+  rail:SetPoint("LEFT", 0, 0)
+  rail:SetPoint("RIGHT", 0, 0)
+  rail:SetHeight(2)
+  rail:SetColorTexture(1, 1, 1, 0.45)
+  local thumb = s:CreateTexture(nil, "ARTWORK")
+  thumb:SetSize(8, 16)
+  thumb:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 1)
+  s:SetThumbTexture(thumb)
+  local name = text(parent, 11)
+  name:SetPoint("TOPLEFT", 12, y)
+  name:SetTextColor(LABEL[1], LABEL[2], LABEL[3])
+  name:SetText(label)
+  local value = text(parent, 11)
+  value:SetPoint("TOPRIGHT", -12, y)
+  value:SetJustifyH("RIGHT")
+  value:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+  local function snap(v)
+    return math.max(low, math.min(high, math.floor(v / step + 0.5) * step))
+  end
+  function s.set(v)
+    v = snap(v)
+    s.silent = true
+    s:SetValue(v)
+    s.silent = false
+    value:SetText(format:format(v))
+  end
+  s:SetScript("OnValueChanged", function(self, v)
+    v = snap(v)
+    value:SetText(format:format(v))
+    if onChange and not self.silent then onChange(v) end
+  end)
+  if onRelease then s:SetScript("OnMouseUp", function(self) onRelease(snap(self:GetValue())) end) end
+  return s
+end
+
+local function checkbox(parent, y, label, onToggle)
+  local b = CreateFrame("Button", nil, parent)
+  b:SetSize(PANEL_W - 24, 18)
+  b:SetPoint("TOPLEFT", 12, y)
+  b.box = b:CreateTexture(nil, "BACKGROUND")
+  b.box:SetSize(14, 14)
+  b.box:SetPoint("LEFT", 0, 0)
+  b.box:SetColorTexture(1, 1, 1, 0.12)
+  b.tick = b:CreateTexture(nil, "OVERLAY")
+  b.tick:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+  b.tick:SetVertexColor(GOLD[1], GOLD[2], GOLD[3])
+  b.tick:SetSize(24, 24)
+  b.tick:SetPoint("CENTER", b.box, "CENTER", 0, 0)
+  b.label = text(b, 11)
+  b.label:SetPoint("LEFT", 22, 0)
+  b.label:SetText(label)
+  b.label:SetTextColor(LABEL[1], LABEL[2], LABEL[3])
+  function b.set(on)
+    b.on = on
+    b.tick:SetShown(on)
+  end
+  b:SetScript("OnEnter", function() b.label:SetTextColor(1, 1, 1) end)
+  b:SetScript("OnLeave", function() b.label:SetTextColor(LABEL[1], LABEL[2], LABEL[3]) end)
+  b:SetScript("OnClick", function()
+    b.set(not b.on)
+    onToggle(b.on)
+  end)
+  return b
+end
+
+local function buildPanel()
+  panel = CreateFrame("Frame", "LootRollsForeverSettings", UIParent)
+  panel:SetSize(PANEL_W, 272)
+  panel:SetFrameStrata("DIALOG")
+  panel:SetMovable(true)
+  panel:SetClampedToScreen(true)
+  panel:EnableMouse(true)
+  panel:RegisterForDrag("LeftButton")
+  panel:SetScript("OnDragStart", function(self) self:StartMoving() end)
+  panel:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+  local fill = panel:CreateTexture(nil, "BACKGROUND")
+  fill:SetAllPoints(panel)
+  fill:SetColorTexture(0, 0, 0, 0.8)
+  local title = text(panel, 14)
+  title:SetPoint("TOPLEFT", 12, -10)
+  title:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+  title:SetText("Loot Rolls Forever")
+  local close = button(panel, "x", 20, 20, 13, function() panel:Hide() end)
+  close:SetPoint("TOPRIGHT", -6, -6)
+  local hint = text(panel, 10)
+  hint:SetPoint("TOPLEFT", 12, -32)
+  hint:SetTextColor(0.75, 0.75, 0.75)
+  hint:SetText("Drag the preview to move it.")
+
+  local size = sliderRow(panel, -54, "Size", 0.5, 2.5, 0.05, "%.2f", nil, setScale)
+  local function nudge(label, x, amount)
+    local b = button(panel, label, 20, 20, 15, function()
+      local v = math.max(0.5, math.min(2.5, math.floor((db.scale + amount) * 20 + 0.5) / 20))
+      setScale(v)
+      size.set(v)
+    end)
+    b:SetPoint("TOPLEFT", x, -70)
+  end
+  nudge("-", 10, -0.05)
+  nudge("+", 238, 0.05)
+  local bg = sliderRow(panel, -94, "Background", 0, 100, 5, "%d%%", function(v)
+    db.bg = v / 100
+    backdrops()
+  end)
+  local edge = sliderRow(panel, -134, "Fade", 0, 100, 5, "%d%%", function(v)
+    db.fade = v / 100
+    backdrops()
+  end)
+  local green = checkbox(panel, -178, "Uncommon items", function(on)
+    db.quality = on and 2 or 3
+    preview()
+  end)
+
+  local label = text(panel, 11)
+  label:SetPoint("TOPLEFT", 12, -211)
+  label:SetTextColor(LABEL[1], LABEL[2], LABEL[3])
+  label:SetText("Preview")
+  local party, rd
+  local function paintMode()
+    party.grey = previewKind ~= "party"
+    rd.grey = previewKind ~= "raid"
+    party.paint()
+    rd.paint()
+  end
+  party = button(panel, "Party", 52, 20, 11, function()
+    previewKind = "party"
+    paintMode()
+    preview()
+  end)
+  party:SetPoint("TOPLEFT", 70, -206)
+  rd = button(panel, "Raid", 52, 20, 11, function()
+    previewKind = "raid"
+    paintMode()
+    preview()
+  end)
+  rd:SetPoint("TOPLEFT", 126, -206)
+  local play = button(panel, "Play", 72, 20, 11, function() preview() end)
+  play:SetPoint("TOPLEFT", 186, -206)
+  local again = button(panel, "Reset", 60, 20, 11, function() reset() end)
+  again:SetPoint("TOPLEFT", 12, -242)
+
+  function panel.sync()
+    size.set(db.scale)
+    bg.set(db.bg * 100)
+    edge.set(db.fade * 100)
+    green.set(db.quality <= 2)
+    paintMode()
+  end
+  panel:SetScript("OnHide", function() setMoving(false) end)
+  tinsert(UISpecialFrames, "LootRollsForeverSettings")
+end
+
+function showPanel()
+  if not panel then buildPanel() end
+  local ratio = root:GetEffectiveScale() / UIParent:GetEffectiveScale()
+  local left, right, top = (root:GetLeft() or 0) * ratio, (root:GetRight() or 0) * ratio, (root:GetTop() or 0) * ratio
+  local x = right + 16
+  if x + PANEL_W > UIParent:GetWidth() then x = left - (PANEL_W + 16) end
+  panel:ClearAllPoints()
+  panel:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x, top)
+  panel.sync()
+  panel:Show()
+end
+
+function reset()
+  for _, option in ipairs({ "point", "relative", "x", "y", "scale", "quality", "bg", "fade" }) do
+    db[option] = DEFAULTS[option]
+  end
+  root:ClearAllPoints()
+  root:SetPoint(db.point, UIParent, db.relative, db.x, db.y)
+  root:SetScale(db.scale)
+  backdrops()
+  if panel then panel.sync() end
+  if moving then preview() end
 end
 
 local events = CreateFrame("Frame")
@@ -939,20 +1197,18 @@ SlashCmdList.LOOTROLLSFOREVER = function(message)
     raidTest()
   elseif command == "test" then
     test()
-  elseif command == "move" then
+  elseif command == "" or command == "config" or command == "settings" or command == "move" then
     setMoving(not moving)
   elseif command == "scale" and tonumber(value) then
     setScale(tonumber(value))
+    if panel then panel.sync() end
   elseif command == "reset" then
-    db.point, db.relative, db.x, db.y, db.scale = DEFAULTS.point, DEFAULTS.relative, DEFAULTS.x, DEFAULTS.y, DEFAULTS.scale
-    root:ClearAllPoints()
-    root:SetPoint(db.point, UIParent, db.relative, db.x, db.y)
-    root:SetScale(db.scale)
+    reset()
   else
+    print("|cffffd100Loot Rolls|r /rolls: settings with a live preview")
     print("|cffffd100Loot Rolls|r /rolls test: play an example")
     print("|cffffd100Loot Rolls|r /rolls test raid: play a 25 player example")
-    print("|cffffd100Loot Rolls|r /rolls move: preview it, drag it, right-click for size; again to lock")
     print("|cffffd100Loot Rolls|r /rolls scale 1.2: size (now " .. db.scale .. ")")
-    print("|cffffd100Loot Rolls|r /rolls reset: back to the default place and size")
+    print("|cffffd100Loot Rolls|r /rolls reset: back to the default place, size and look")
   end
 end
