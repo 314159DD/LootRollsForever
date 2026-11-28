@@ -10,9 +10,10 @@ When your group rolls for a blue or better item (green optional), you see every 
 - **Result:** the winner and the winning roll in gold, the other rolls small underneath.
 - **Floating text:** no background by default. An optional dark backdrop fades out to the right. It fades in, stays a few seconds after the winner is known and fades out.
 - **Several items:** rolls on more than one item stack below each other.
-- **Raids:** with more than five players it shows a count per choice, and the rolls drop in as a list under the winner.
+- **Raids:** with more than five players it shows a count per choice, and every roll drops in as a compact list under the winner, up to 40 players.
 - **Dismiss:** hover the item icon and click the checkmark to clear an item early.
-- **Hover:** the item shows its tooltip, the choices show who picked what, a raid result shows every roll.
+- **Hover:** the item shows its tooltip, the choices show who picked what, a raid result also shows who passed.
+- **Fold:** with several raid results only one shows its full list. Click an item name to fold its rolls out or back in.
 - **Settings:** a settings window with a live preview for position, size, backdrop and green items.
 - **Light:** one small file, no libraries, nothing running while nothing is being rolled.
 
@@ -22,7 +23,7 @@ Copy the `LootRollsForever` folder into `World of Warcraft\_forever_\Interface\A
 
 ## How to use
 
-It shows up by itself when a roll starts. Type `/rolls` to open the settings and drag the preview to place it. Type `/rolls test` to play an example, `/rolls test raid` for a raid one.
+It shows up by itself when a roll starts. Type `/rolls` to open the settings. The preview there shows a party or a raid example; drag it to place it.
 
 ## Licence
 

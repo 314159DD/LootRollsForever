@@ -5,9 +5,9 @@ local WHITE = "Interface\\Buttons\\WHITE8x8"
 local HOLD = 4
 local NAMES_LIMIT = 5
 local GAP = 12
-local HEIGHT_CHOOSING, HEIGHT_RESULT = 34, 48
+local HEIGHT_CHOOSING, HEIGHT_RESULT, HEIGHT_FOLDED = 34, 48, 36
 local GOLD = { 1, 0.84, 0.42 }
-local FALL_ROWS, FALL_STEP = 10, 13
+local FALL_COLS, FALL_WIDTH, FALL_STEP = 3, 110, 12
 local RANK = { need = 1, greed = 2, disenchant = 3 }
 
 local ICONS = {
@@ -24,13 +24,15 @@ local db = DEFAULTS
 local root, grip, panel
 local setMoving, showPanel, reset
 local moving = false
-local previewKind = "party"
+local previewSize = 5
 
-local dismiss, release, colored, preview
+local dismiss, release, colored, preview, toggle, keep, linger
 
 local function hover(f)
-  f.hit:EnableMouse(not moving)
-  if not moving and f.hit.SetMouseClickEnabled then f.hit:SetMouseClickEnabled(false) end
+  local entry = f.hit.entry
+  local fold = entry ~= nil and entry.done == true and entry.foldable == true
+  f.hit:EnableMouse(not moving or fold)
+  if f.hit.SetMouseClickEnabled then f.hit:SetMouseClickEnabled(fold) end
   f.dismiss:EnableMouse(not moving)
   f.list:EnableMouse(not moving)
   if not moving and f.list.SetMouseClickEnabled then f.list:SetMouseClickEnabled(false) end
@@ -71,7 +73,6 @@ end
 local function hideTip(self)
   if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
 end
-local test
 local entries, pool = {}, {}
 local serial = 0
 local patterns
@@ -223,10 +224,8 @@ local function measure(entry)
   local f = entry.frame
   local widest = 38 + f.name:GetStringWidth()
   if entry.done then
-    widest = math.max(widest, 38 + 16 + 4 + f.winner:GetStringWidth() + 6 + 30, 38 + f.rest:GetStringWidth())
-    for _, row in ipairs(f.fall) do
-      if row:IsShown() then widest = math.max(widest, 38 + row:GetStringWidth()) end
-    end
+    widest = math.max(widest, 38 + 16 + 4 + f.winner:GetStringWidth() + 6 + 30 + (entry.foldable and not entry.open and 40 or 0), 38 + f.rest:GetStringWidth())
+    widest = math.max(widest, 38 + (entry.open and entry.fallWidth or 0))
   else
     widest = math.max(widest, 38 + (entry.choosingWidth or 0))
   end
@@ -256,8 +255,18 @@ local function acquire()
     f.hit = CreateFrame("Frame", nil, f)
     f.hit:SetPoint("TOPLEFT", 34, 0)
     f.hit:SetHeight(18)
-    f.hit:SetScript("OnEnter", showTip)
-    f.hit:SetScript("OnLeave", hideTip)
+    f.hit:SetFrameLevel(root:GetFrameLevel() + 60)
+    f.hit:SetScript("OnEnter", function(self)
+      keep()
+      showTip(self)
+    end)
+    f.hit:SetScript("OnLeave", function(self)
+      hideTip(self)
+      linger(2)
+    end)
+    f.hit:SetScript("OnMouseUp", function(self, button)
+      if button == "LeftButton" and self.entry then toggle(self.entry) end
+    end)
     f.check = f:CreateTexture(nil, "OVERLAY")
     f.check:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
     f.check:SetSize(30, 30)
@@ -298,14 +307,19 @@ local function acquire()
     f.rest = text(f.result, 10)
     f.rest:SetPoint("TOPLEFT", 0, -19)
     f.rest:SetTextColor(0.8, 0.8, 0.8)
-    f.fall = {}
+    f.more = text(f.result, 10)
+    f.more:SetPoint("LEFT", f.roll, "RIGHT", 8, 0)
+    f.more:SetTextColor(0.6, 0.6, 0.6)
+    f.grid = CreateFrame("Frame", nil, f.result)
+    f.grid:SetSize(1, 1)
+    f.grid:SetPoint("TOPLEFT", 0, -20)
+    f.cells = {}
     f.list = CreateFrame("Frame", nil, f.result)
     f.list:SetPoint("TOPLEFT", 0, 2)
     f.list:SetScript("OnEnter", function(self)
       local entry = self.entry
       if not entry or entry.gone then return end
-      cancel(entry.id .. "out")
-      entry.frame:SetAlpha(1)
+      keep()
       GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
       GameTooltip:SetText(entry.key)
       local shown = {}
@@ -330,9 +344,7 @@ local function acquire()
     end)
     f.list:SetScript("OnLeave", function(self)
       hideTip(self)
-      local entry = self.entry
-      if not entry or entry.gone or entry.hold then return end
-      fade(entry.id .. "out", entry.frame, 0, 0.6, 2, function() release(entry) end)
+      linger(2)
     end)
   end
   f:SetAlpha(0)
@@ -348,7 +360,10 @@ local function acquire()
   f.rest:SetText("")
   f.check:Hide()
   f.icon:SetVertexColor(1, 1, 1)
-  for _, row in ipairs(f.fall) do row:Hide() end
+  for _, c in ipairs(f.cells) do c:Hide() end
+  f.grid:SetAlpha(1)
+  f.more:SetText("")
+  f.hit.entry = nil
   f.list:Hide()
   f.list.entry = nil
   f.roll:SetText("")
@@ -411,6 +426,7 @@ function release(entry)
   hideTip(entry.frame.list)
   hideTip(entry.frame.pick)
   entry.frame.pick.entry = nil
+  entry.frame.hit.entry = nil
   entry.frame:Hide()
   pool[#pool + 1] = entry.frame
   restack()
@@ -533,7 +549,7 @@ local function start(name, link, quality, texture, seconds, players, class, hold
   f.icon:SetTexture(texture or "Interface\\Icons\\INV_Misc_QuestionMark")
   f.name:SetText(name)
   f.name:SetTextColor(color.r, color.g, color.b)
-  f.hit.link, f.hit.title = link, name
+  f.hit.link, f.hit.title, f.hit.entry = link, name, entry
   f.dismiss.link, f.dismiss.title, f.dismiss.entry = link, name, entry
   f.pick.entry = entry
   f.hit:SetWidth(8 + f.name:GetStringWidth())
@@ -590,6 +606,98 @@ local function choose(entry, name, choice, class)
   end
 end
 
+local function resize(entry)
+  local h0, w0 = entry.bgHeight, entry.width
+  measure(entry)
+  local h1, w1 = entry.height + 10, entry.width
+  tween(entry.id .. "bg", 0, 1, 0.45, 0, function(t)
+    entry.bgHeight = h0 + (h1 - h0) * t
+    entry.width = w0 + (w1 - w0) * t
+    backdrop(entry)
+  end)
+  restack()
+end
+
+local function cell(f, i)
+  local c = f.cells[i]
+  if not c then
+    c = CreateFrame("Frame", nil, f.grid)
+    c:SetSize(FALL_WIDTH, FALL_STEP)
+    c.icon = c:CreateTexture(nil, "ARTWORK")
+    c.icon:SetSize(10, 10)
+    c.icon:SetPoint("LEFT", 0, 0)
+    c.roll = text(c, 10)
+    c.roll:SetPoint("LEFT", 12, 0)
+    c.roll:SetWidth(21)
+    c.roll:SetJustifyH("RIGHT")
+    c.name = text(c, 10)
+    c.name:SetPoint("LEFT", 37, 0)
+    c.name:SetWidth(FALL_WIDTH - 43)
+    c.name:SetWordWrap(false)
+    f.cells[i] = c
+  end
+  return c
+end
+
+local function fold(entry, open, delay)
+  local f = entry.frame
+  entry.open = open
+  entry.height = open and (46 + entry.rows * FALL_STEP) or HEIGHT_FOLDED
+  f.more:SetText(open and "" or ("+" .. entry.cells))
+  f.list:SetSize(math.max(260, open and entry.fallWidth or 0), open and (entry.rows * FALL_STEP + 24) or 22)
+  cancel(entry.id .. "grid")
+  cancel(entry.id .. "fall")
+  if open then
+    f.grid:SetAlpha(1)
+    for i = 1, entry.cells do
+      local c = f.cells[i]
+      c:SetAlpha(0)
+      c:ClearAllPoints()
+      c:SetPoint("TOPLEFT", f.grid, "TOPLEFT", c.x, c.y + 16)
+      c:Show()
+      tween(entry.id .. "fall" .. i, 0, 1, 0.5, delay + (c.line + 1) * 0.07, function(value)
+        c:SetAlpha(value)
+        c:SetPoint("TOPLEFT", f.grid, "TOPLEFT", c.x, c.y + 16 * (1 - value))
+      end)
+    end
+  else
+    fade(entry.id .. "grid", f.grid, 0, 0.25, 0, function()
+      for i = 1, entry.cells do f.cells[i]:Hide() end
+    end)
+  end
+end
+
+function toggle(entry)
+  if entry.gone or not entry.done or not entry.foldable then return end
+  if not entry.open then
+    for _, other in ipairs(entries) do
+      if other ~= entry and other.open and not other.gone then
+        fold(other, false, 0)
+        resize(other)
+      end
+    end
+  end
+  fold(entry, not entry.open, 0)
+  resize(entry)
+end
+
+function keep()
+  for _, entry in ipairs(entries) do
+    if entry.done and not entry.gone and not entry.hold then
+      cancel(entry.id .. "out")
+      entry.frame:SetAlpha(1)
+    end
+  end
+end
+
+function linger(delay)
+  for _, entry in ipairs(entries) do
+    if entry.done and not entry.gone and not entry.hold then
+      fade(entry.id .. "out", entry.frame, 0, 0.6, delay, function() release(entry) end)
+    end
+  end
+end
+
 local function finish(entry, winner, roll, choice)
   if entry.done or entry.gone then return end
   entry.done = true
@@ -620,35 +728,34 @@ local function finish(entry, winner, roll, choice)
   end)
   local rows = 0
   if #entry.players > NAMES_LIMIT then
-    local function fall(label)
-      rows = rows + 1
-      local row = f.fall[rows]
-      if not row then
-        row = text(f.result, 11)
-        f.fall[rows] = row
-      end
-      local x, y = 0, -20 - (rows - 1) * FALL_STEP
-      row:SetText(label)
-      row:SetAlpha(0)
-      row:ClearAllPoints()
-      row:SetPoint("TOPLEFT", f.result, "TOPLEFT", x, y + 16)
-      row:Show()
-      tween(entry.id .. "fall" .. rows, 0, 1, 0.5, 0.6 + rows * 0.07, function(value)
-        row:SetAlpha(value)
-        row:SetPoint("TOPLEFT", f.result, "TOPLEFT", x, y + 16 * (1 - value))
-      end)
+    rows = math.ceil(#others / FALL_COLS)
+    for i, name in ipairs(others) do
+      local c = cell(f, i)
+      local other = entry.state[name]
+      c.icon:SetTexture(ICONS[other.choice or "greed"])
+      c.roll:SetText(other.roll)
+      c.name:SetText(colored(entry, name))
+      c.line = (i - 1) % rows
+      c.x, c.y = math.floor((i - 1) / rows) * FALL_WIDTH, -c.line * FALL_STEP
+      c:Hide()
     end
-    for i = 1, math.min(#others, FALL_ROWS) do
-      local other = entry.state[others[i]]
-      fall(("|T%s:12|t %s  |cffffffff%d|r"):format(ICONS[other.choice or "greed"], colored(entry, others[i]), other.roll))
-    end
-    if #others > FALL_ROWS then fall(("|cff999999+%d more, hover to see all|r"):format(#others - FALL_ROWS)) end
+    entry.cells, entry.rows = #others, rows
+    entry.fallWidth = rows > 0 and math.ceil(#others / rows) * FALL_WIDTH or 0
+    entry.foldable = rows > 0
     f.rest:SetText("")
-    entry.height = 46 + rows * FALL_STEP
     entry.winner, entry.ranked = winner, others
     f.list.entry = entry
-    f.list:SetSize(260, rows * FALL_STEP + 24)
+    f.list:SetSize(260, 22)
     f.list:Show()
+    if rows > 0 then
+      local open = true
+      for _, other in ipairs(entries) do
+        if other ~= entry and other.open and not other.gone then open = false end
+      end
+      fold(entry, open, 0.6)
+    else
+      entry.height = HEIGHT_FOLDED
+    end
     hover(f)
   else
     local parts = {}
@@ -674,12 +781,7 @@ local function finish(entry, winner, roll, choice)
     f.list:Show()
     hover(f)
   end
-  measure(entry)
-  tween(entry.id .. "bg", entry.bgHeight, entry.height + 10, 0.45, 0, function(value)
-    entry.bgHeight = value
-    backdrop(entry)
-  end)
-  restack()
+  resize(entry)
   fade(entry.id .. "choosing", f.choosing, 0, 0.3)
   tween(entry.id .. "result", 0, 1, 0.5, 0.25, function(value)
     f.result:SetAlpha(value)
@@ -863,8 +965,6 @@ local GREEN = {
   { { "Brakk", "WARRIOR", "need" }, { "Tekkon", "ROGUE", "greed" }, { "Sunna", "PRIEST", "greed" },
     { "Mirelle", "MAGE", "pass" }, { "Odrik", "HUNTER" } },
 }
-local testIndex = 0
-
 local function sample(spec, chosen, done, hold)
   local name, quality, texture, rolls, winner = unpack(spec)
   local players, class = {}, {}
@@ -889,44 +989,34 @@ local function sample(spec, chosen, done, hold)
   return entry
 end
 
-function test()
-  testIndex = testIndex % #TESTS + 1
-  local spec = TESTS[testIndex]
-  sample(spec, #spec[4], true, false)
-end
-
 local RAID_CLASSES = { "WARRIOR", "ROGUE", "MAGE", "PRIEST", "HUNTER", "WARLOCK", "DRUID", "SHAMAN", "PALADIN" }
 
-local function raid(spec, chosen, done, hold)
-  local size, index = 25, 1
+local SPARE = { "Stonebound Legguards", 3, "Interface\\Icons\\INV_Pants_04" }
+
+local function raid(spec, size, wait, hold)
+  local index = 1
   local players, class, picks = {}, {}, {}
   for i = 1, size do
     players[i] = "Raider" .. i
     class[players[i]] = RAID_CLASSES[(i - 1) % #RAID_CLASSES + 1]
-    local kind = (i + index) % 4 == 0 and "need" or ((i + index) % 3 == 0 and "pass" or "greed")
+    local kind = (i + index) % 4 == 0 and "need" or "greed"
     picks[i] = { kind, math.random(100) }
   end
   local entry = start(spec[1], nil, spec[2], spec[3], 60, players, class, hold)
   entry.preview = true
-  for i = 1, chosen do
+  for i = 1, size do
     C_Timer.After(0.5 + i * 3.5 / size, function() choose(entry, players[i], picks[i][1]) end)
   end
-  if done then
-    C_Timer.After(0.5 + 3.5 + 0.8, function()
-      if entry.gone then return end
-      local winner, best = nil, 0
-      for i, pick in ipairs(picks) do
-        if pick[1] ~= "pass" then entry.state[players[i]].roll = pick[2] end
-        if pick[1] == "need" and pick[2] > best then winner, best = players[i], pick[2] end
-      end
-      finish(entry, winner)
-    end)
-  end
+  C_Timer.After(0.5 + 3.5 + 0.8 + wait, function()
+    if entry.gone then return end
+    local winner, best = nil, 0
+    for i, pick in ipairs(picks) do
+      entry.state[players[i]].roll = pick[2]
+      if pick[1] == "need" and pick[2] > best then winner, best = players[i], pick[2] end
+    end
+    finish(entry, winner)
+  end)
   return entry
-end
-
-local function raidTest()
-  raid(TESTS[2], 25, true, false)
 end
 
 function preview()
@@ -935,9 +1025,10 @@ function preview()
   for _, entry in ipairs(copy) do
     if entry.preview and not entry.gone then release(entry) end
   end
-  if previewKind == "raid" then
-    raid(TESTS[1], 18, false, true)
-    raid(TESTS[2], 25, true, true)
+  if previewSize > NAMES_LIMIT then
+    raid(TESTS[2], previewSize, 0, true)
+    raid(TESTS[1], previewSize, 0.6, true)
+    raid(db.quality <= 2 and GREEN or SPARE, previewSize, 1.2, true)
   else
     if db.quality <= 2 then sample(GREEN, 4, false, true) end
     sample(TESTS[1], 3, false, true)
@@ -1106,27 +1197,29 @@ local function buildPanel()
   label:SetPoint("TOPLEFT", 12, -211)
   label:SetTextColor(LABEL[1], LABEL[2], LABEL[3])
   label:SetText("Preview")
-  local party, rd
+  local modes = {}
   local function paintMode()
-    party.grey = previewKind ~= "party"
-    rd.grey = previewKind ~= "raid"
-    party.paint()
-    rd.paint()
+    for _, mode in ipairs(modes) do
+      mode.grey = previewSize ~= mode.size
+      mode.paint()
+    end
   end
-  party = button(panel, "Party", 52, 20, 11, function()
-    previewKind = "party"
-    paintMode()
-    preview()
-  end)
-  party:SetPoint("TOPLEFT", 70, -206)
-  rd = button(panel, "Raid", 52, 20, 11, function()
-    previewKind = "raid"
-    paintMode()
-    preview()
-  end)
-  rd:SetPoint("TOPLEFT", 126, -206)
-  local play = button(panel, "Play", 72, 20, 11, function() preview() end)
-  play:SetPoint("TOPLEFT", 186, -206)
+  local function mode(label, size, x, width)
+    local b = button(panel, label, width, 20, 11, function()
+      previewSize = size
+      paintMode()
+      preview()
+    end)
+    b.size = size
+    b:SetPoint("TOPLEFT", x, -206)
+    modes[#modes + 1] = b
+  end
+  mode("Party", 5, 64, 44)
+  mode("10", 10, 112, 28)
+  mode("20", 20, 144, 28)
+  mode("40", 40, 176, 28)
+  local play = button(panel, "Play", 46, 20, 11, function() preview() end)
+  play:SetPoint("TOPLEFT", 212, -206)
   local again = button(panel, "Reset", 60, 20, 11, function() reset() end)
   again:SetPoint("TOPLEFT", 12, -242)
 
@@ -1190,25 +1283,7 @@ pcall(events.RegisterEvent, events, "LOOT_HISTORY_UPDATE_DROP")
 SLASH_LOOTROLLSFOREVER1 = "/rolls"
 SLASH_LOOTROLLSFOREVER2 = "/lootrolls"
 SLASH_LOOTROLLSFOREVER3 = "/lrf"
-SlashCmdList.LOOTROLLSFOREVER = function(message)
-  local command, value = strtrim(message or ""):lower():match("^(%S*)%s*(.*)$")
+SlashCmdList.LOOTROLLSFOREVER = function()
   ensureRoot()
-  if command == "test" and value == "raid" then
-    raidTest()
-  elseif command == "test" then
-    test()
-  elseif command == "" or command == "config" or command == "settings" or command == "move" then
-    setMoving(not moving)
-  elseif command == "scale" and tonumber(value) then
-    setScale(tonumber(value))
-    if panel then panel.sync() end
-  elseif command == "reset" then
-    reset()
-  else
-    print("|cffffd100Loot Rolls|r /rolls: settings with a live preview")
-    print("|cffffd100Loot Rolls|r /rolls test: play an example")
-    print("|cffffd100Loot Rolls|r /rolls test raid: play a 25 player example")
-    print("|cffffd100Loot Rolls|r /rolls scale 1.2: size (now " .. db.scale .. ")")
-    print("|cffffd100Loot Rolls|r /rolls reset: back to the default place, size and look")
-  end
+  setMoving(not moving)
 end
